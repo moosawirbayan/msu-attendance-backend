@@ -60,11 +60,14 @@ try {
             // Create new class
             $data = json_decode(file_get_contents("php://input"));
             
-            if (empty($data->class_name) || empty($data->class_code)) {
+            // ═══════════ BAGONG DAGDAG — class_code hindi na required ═══════════
+            // (College only — hindi applicable sa high school / senior high)
+            if (empty($data->class_name)) {
                 http_response_code(400);
-                echo json_encode(['success' => false, 'message' => 'Class name and code required']);
+                echo json_encode(['success' => false, 'message' => 'Class name is required']);
                 exit();
             }
+            // ═══════════ END BAGONG DAGDAG ═══════════
             
             if (empty($data->start_time) || empty($data->end_time) || empty($data->days)) {
                 http_response_code(400);
@@ -72,20 +75,23 @@ try {
                 exit();
             }
             
-            // Check if class code exists
-            $check = $db->prepare("SELECT id FROM classes WHERE class_code = ? AND section = ? AND instructor_id = ?");
-            $check->execute([$data->class_code, $data->section ?? '', $userId]);
-            if ($check->rowCount() > 0) {
-                http_response_code(400);
-                echo json_encode(['success' => false, 'message' => 'Class code with this section already exists']);
-                exit();
+            // ═══════════ BAGONG DAGDAG — duplicate check lang kung meron talagang class_code ═══════════
+            if (!empty($data->class_code)) {
+                $check = $db->prepare("SELECT id FROM classes WHERE class_code = ? AND section = ? AND instructor_id = ?");
+                $check->execute([$data->class_code, $data->section ?? '', $userId]);
+                if ($check->rowCount() > 0) {
+                    http_response_code(400);
+                    echo json_encode(['success' => false, 'message' => 'Class code with this section already exists']);
+                    exit();
+                }
             }
+            // ═══════════ END BAGONG DAGDAG ═══════════
             
             $stmt = $db->prepare("INSERT INTO classes (instructor_id, class_name, class_code, section, description, start_time, end_time, days, room, is_active, notify_parents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             $stmt->execute([
                 $userId,
                 $data->class_name,
-                $data->class_code,
+                $data->class_code ?? '',
                 $data->section ?? null,
                 $data->description ?? null,
                 $data->start_time,
