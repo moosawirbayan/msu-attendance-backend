@@ -64,6 +64,7 @@ try {
             s.*,
             e.enrolled_date,
             e.status as enrollment_status,
+            e.is_dropped,
             (SELECT COUNT(*) FROM attendance a WHERE a.student_id = s.id AND a.class_id = e.class_id AND a.status = 'present') as total_present,
             (SELECT COUNT(*) FROM attendance a WHERE a.student_id = s.id AND a.class_id = e.class_id) as total_sessions
         FROM students s

@@ -62,11 +62,19 @@ try {
     }
 
     // Check enrollment
-    $enrollStmt = $db->prepare("SELECT id FROM enrollments WHERE student_id = ? AND class_id = ? AND status = 'active'");
+    $enrollStmt = $db->prepare("SELECT id, is_dropped FROM enrollments WHERE student_id = ? AND class_id = ? AND status = 'active'");
     $enrollStmt->execute([$studentDbId, $classId]);
-    if ($enrollStmt->rowCount() === 0) {
+    $enrollment = $enrollStmt->fetch(PDO::FETCH_ASSOC);
+
+    if (!$enrollment) {
         http_response_code(400);
         echo json_encode(['success' => false, 'message' => 'Student is not enrolled in this class']);
+        exit();
+    }
+
+    if ((int)$enrollment['is_dropped'] === 1) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'message' => 'Student is dropped from this class']);
         exit();
     }
 
