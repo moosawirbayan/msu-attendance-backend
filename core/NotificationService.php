@@ -79,6 +79,44 @@ class NotificationService {
         return $this->sendEmail($toEmail, $parentName, $subject, $htmlBody, $textBody);
     }
 
+    // ═══════════ BAGONG DAGDAG — Consecutive Absence Alert ═══════════
+    /**
+     * Ipinapadala kapag ang student ay absent ng sunod-sunod (default 3) na class sessions.
+     * Tinatawag mula sa mark_auto_absent.php.
+     */
+    public function sendConsecutiveAbsenceEmail($toEmail, $parentName, $studentName, $className, $absentCount, $dateTime) {
+        if (empty($toEmail)) return false;
+
+        $count = (int)$absentCount;
+
+        $safeParentName  = htmlspecialchars($parentName ?: 'Parent/Guardian', ENT_QUOTES, 'UTF-8');
+        $safeStudentName = htmlspecialchars($studentName,                      ENT_QUOTES, 'UTF-8');
+        $safeClassName   = htmlspecialchars($className,                        ENT_QUOTES, 'UTF-8');
+
+        $ts = strtotime($dateTime);
+        $displayDate = $ts ? date('F j, Y', $ts) : $dateTime;
+        $safeDate = htmlspecialchars($displayDate, ENT_QUOTES, 'UTF-8');
+
+        // Plain subject (walang htmlspecialchars para hindi lumabas ang &amp; sa subject line)
+        $subject  = "Attendance Alert: {$studentName} has been absent {$count} times in a row";
+        $htmlBody = "
+            <p>Dear {$safeParentName},</p>
+            <p>We would like to bring to your attention that <strong>{$safeStudentName}</strong>
+            has been marked <strong>absent for {$count} consecutive class sessions</strong>
+            in <strong>{$safeClassName}</strong>. The most recent absence was on {$safeDate}.</p>
+            <p>Regular attendance is important for your child's progress. If there is a concern
+            or a valid reason for the absences, please get in touch with the instructor so
+            we can help.</p>
+            <p>Thank you.</p>
+            <p>Automated Classroom Attendance</p>
+        ";
+        $textBody = "Dear {$parentName}, {$studentName} has been absent for {$count} consecutive class sessions in {$className}. "
+                  . "The most recent absence was on {$displayDate}. If there is a concern or a valid reason, please contact the instructor. Thank you.";
+
+        return $this->sendEmail($toEmail, $parentName, $subject, $htmlBody, $textBody);
+    }
+    // ═══════════ END BAGONG DAGDAG ═══════════
+
     public function sendPasswordResetEmail($toEmail, $name, $temporaryPassword) {
         if (empty($toEmail)) return false;
 

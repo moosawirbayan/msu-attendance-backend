@@ -18,6 +18,9 @@ if ($notificationServiceAvailable) {
     require_once '../core/NotificationService.php';
 }
 
+// Ilan na sunod-sunod na absent bago mag-alert sa parent
+const CONSECUTIVE_ABSENT_THRESHOLD = 3;
+
 $database = new Database();
 $db       = $database->getConnection();
 
@@ -43,8 +46,82 @@ if (!$class_id) {
     exit();
 }
 
+/**
+ * Hanapin kung sinong students ang may 3 sunod na absent (kasama ang ngayon).
+ *
+ * - "Session" = petsa na may attendance record ang class (hindi kasama ang cancelled days).
+ * - Kailangang absent ang student sa huling (THRESHOLD - 1) na session bago ngayon.
+ * - Kung absent din siya sa session bago pa ang mga iyon, ibig sabihin na-alert na siya
+ *   dati (streak > 3), kaya hindi na uulitin ang email.
+ *
+ * @return array [student_id => streak_count]
+ */
+function findConsecutiveAbsentStudents(PDO $db, int $classId, string $today, array $candidateIds): array
+{
+    $priorNeeded = CONSECUTIVE_ABSENT_THRESHOLD - 1;   // 2
+    if (empty($candidateIds)) return [];
+
+    // Huling (priorNeeded + 1) na session dates bago ngayon; ang sobra ay panlinaw kung streak > 3
+    $limit = $priorNeeded + 1;
+    $datesStmt = $db->prepare(
+        "SELECT DISTINCT DATE(check_in_time) AS d
+         FROM attendance
+         WHERE class_id = ?
+           AND DATE(check_in_time) < ?
+           AND DATE(check_in_time) NOT IN (
+               SELECT date FROM cancelled_classes WHERE class_id = ?
+           )
+         ORDER BY d DESC
+         LIMIT $limit"
+    );
+    $datesStmt->execute([$classId, $today, $classId]);
+    $dates = $datesStmt->fetchAll(PDO::FETCH_COLUMN);
+
+    // Kulang pa ang mga session para magkaroon ng 3 sunod
+    if (count($dates) < $priorNeeded) return [];
+
+    $datePh = implode(',', array_fill(0, count($dates), '?'));
+    $idPh   = implode(',', array_fill(0, count($candidateIds), '?'));
+
+    $recStmt = $db->prepare(
+        "SELECT student_id, DATE(check_in_time) AS d, status
+         FROM attendance
+         WHERE class_id = ?
+           AND DATE(check_in_time) IN ($datePh)
+           AND student_id IN ($idPh)"
+    );
+    $recStmt->execute(array_merge([$classId], $dates, $candidateIds));
+
+    // map[student][date] = [statuses...]
+    $map = [];
+    foreach ($recStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $map[$r['student_id']][$r['d']][] = strtolower($r['status']);
+    }
+
+    // Absent ang araw kung may record at LAHAT ng record ay 'absent'
+    $isAbsent = function ($sid, $date) use ($map) {
+        $list = $map[$sid][$date] ?? [];
+        return !empty($list) && count(array_unique($list)) === 1 && $list[0] === 'absent';
+    };
+
+    $result = [];
+    foreach ($candidateIds as $sid) {
+        $streakOk = true;
+        for ($i = 0; $i < $priorNeeded; $i++) {
+            if (!$isAbsent($sid, $dates[$i])) { $streakOk = false; break; }
+        }
+        if (!$streakOk) continue;
+
+        // Absent din sa session bago ang mga iyon? Na-alert na dati, huwag ulitin.
+        if (isset($dates[$priorNeeded]) && $isAbsent($sid, $dates[$priorNeeded])) continue;
+
+        $result[$sid] = CONSECUTIVE_ABSENT_THRESHOLD;
+    }
+    return $result;
+}
+
 try {
-    // ── NEW: Check if today is cancelled for this class ───────────────────────
+    // ── Check if today is cancelled for this class ────────────────────────────
     $cancelCheck = $db->prepare("
         SELECT id FROM cancelled_classes
         WHERE class_id = ? AND date = ?
@@ -111,6 +188,12 @@ try {
     $existingStmt->execute(array_merge([$class_id, $today], $studentIds));
     $alreadyRecorded = $existingStmt->fetchAll(PDO::FETCH_COLUMN);
 
+    // Students na ma-mamarkahang absent ngayon (wala pang record)
+    $toMarkIds = array_values(array_diff($studentIds, $alreadyRecorded));
+
+    // ✅ 3 consecutive absent check (kasama ang absent ngayon)
+    $consecutive = findConsecutiveAbsentStudents($db, $class_id, $today, $toMarkIds);
+
     // Insert absent with PH time
     $insertStmt = $db->prepare(
         "INSERT INTO attendance (student_id, class_id, check_in_time, status)
@@ -122,7 +205,8 @@ try {
         $notifier = new NotificationService();
     }
 
-    $markedCount = 0;
+    $markedCount      = 0;
+    $consecutiveCount = 0;
     foreach ($enrolled as $row) {
         $sid = $row['student_id'];
 
@@ -140,14 +224,27 @@ try {
             $fullName = implode(' ', $nameParts);
 
             try {
-                $notifier->sendAttendanceEmail(
-                    $row['parent_email'],
-                    $row['parent_name'] ?? '',
-                    $fullName,
-                    $class['class_name'] ?? 'Class',
-                    'absent',
-                    $phTime
-                );
+                if (isset($consecutive[$sid]) && method_exists($notifier, 'sendConsecutiveAbsenceEmail')) {
+                    // 3 sunod na absent: ito ang ipapadala IMBES na regular na absent email
+                    $notifier->sendConsecutiveAbsenceEmail(
+                        $row['parent_email'],
+                        $row['parent_name'] ?? '',
+                        $fullName,
+                        $class['class_name'] ?? 'Class',
+                        $consecutive[$sid],
+                        $phTime
+                    );
+                    $consecutiveCount++;
+                } else {
+                    $notifier->sendAttendanceEmail(
+                        $row['parent_email'],
+                        $row['parent_name'] ?? '',
+                        $fullName,
+                        $class['class_name'] ?? 'Class',
+                        'absent',
+                        $phTime
+                    );
+                }
             } catch (Exception $notifErr) {
                 error_log("Auto-absent email error for student $sid: " . $notifErr->getMessage());
             }
@@ -155,8 +252,9 @@ try {
     }
 
     echo json_encode([
-        'success' => true,
-        'marked'  => $markedCount,
+        'success'           => true,
+        'marked'            => $markedCount,
+        'consecutive_alerts'=> $consecutiveCount,
         'message' => $markedCount > 0
             ? "{$markedCount} student(s) automatically marked absent"
             : 'All students already have attendance records for today',
