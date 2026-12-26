@@ -66,6 +66,7 @@ try {
     $db->beginTransaction();
 
     $saved = 0;
+    $skippedDropped = 0;
     $notificationsSent = 0;
     $notifier = null;
     $notifyEnabled = ((int)($class['notify_parents'] ?? 1) === 1);
@@ -74,11 +75,25 @@ try {
         $notifier = new NotificationService();
     }
 
+    $droppedStmt = $db->prepare("
+        SELECT 1 FROM enrollments
+        WHERE student_id = ? AND class_id = ? AND status = 'active' AND is_dropped = 1
+    ");
+
     foreach ($records as $rec) {
         $studentId = (int)($rec['studentId'] ?? 0);
         $status    = $rec['status'] ?? 'absent';
 
         if ($studentId <= 0 || !in_array($status, $validStatuses)) continue;
+
+        // Bawal ang attendance ng dropped student
+        $droppedStmt->execute([$studentId, $classId]);
+        $isDropped = $droppedStmt->fetch();
+        $droppedStmt->closeCursor();
+        if ($isDropped) {
+            $skippedDropped++;
+            continue;
+        }
 
         // ✅ Check existing record using DATE() directly — PH time stored
         $existing = $db->prepare("
@@ -139,10 +154,16 @@ try {
 
     $db->commit();
 
+    $message = "Attendance saved for {$saved} student(s).";
+    if ($skippedDropped > 0) {
+        $message .= " Skipped {$skippedDropped} dropped student(s).";
+    }
+
     echo json_encode([
         'success' => true,
-        'message' => "Attendance saved for {$saved} student(s).",
+        'message' => $message,
         'saved'   => $saved,
+        'skipped_dropped' => $skippedDropped,
         'parent_notifications_sent' => $notificationsSent,
     ]);
 } catch (Exception $e) {
