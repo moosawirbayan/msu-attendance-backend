@@ -165,7 +165,8 @@ try {
                 s.parent_email, s.parent_name
          FROM enrollments e
          JOIN students s ON s.id = e.student_id
-         WHERE e.class_id = ? AND e.status = 'active'"
+         WHERE e.class_id = ? AND e.status = 'active'
+           AND (e.is_dropped = 0 OR e.is_dropped IS NULL)"
     );
     $enrolledStmt->execute([$class_id]);
     $enrolled = $enrolledStmt->fetchAll(PDO::FETCH_ASSOC);
