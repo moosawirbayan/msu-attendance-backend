@@ -70,7 +70,8 @@ try {
     $cancelledRows  = $cancelStmt->fetchAll(PDO::FETCH_ASSOC);
     $cancelledDates = array_column($cancelledRows, 'date'); // ['2026-06-01', ...]
 
-    // Get all active enrolled students
+    // Get all active enrolled students (kasama ang dropped — may marka sa report)
+    // ✅ BAGONG DAGDAG: e.is_dropped at e.status AS enrollment_status
     $stmtStudents = $db->prepare("
         SELECT
             s.id,
@@ -84,7 +85,9 @@ try {
             COALESCE(s.parent_name, '')  AS parent_name,
             COALESCE(s.phone, '')        AS phone,
             COALESCE(s.program, '')      AS program,
-            COALESCE(s.year_level, '')   AS year_level
+            COALESCE(s.year_level, '')   AS year_level,
+            COALESCE(e.is_dropped, 0)    AS is_dropped,
+            e.status                     AS enrollment_status
         FROM students s
         INNER JOIN enrollments e ON e.student_id = s.id
         WHERE e.class_id = ? AND e.status = 'active'
@@ -150,7 +153,8 @@ try {
     }
 
     // Build student records
-    $result = [];
+    $result       = [];
+    $droppedTotal = 0;
     foreach ($students as $student) {
         $dayRecords   = [];
         $presentCount = 0;
@@ -175,25 +179,30 @@ try {
             ? round(($presentCount / $totalSessions) * 100, 1)
             : 0;
 
+        $isDropped = (int)($student['is_dropped'] ?? 0) === 1 ? 1 : 0;
+        if ($isDropped) $droppedTotal++;
+
         $result[] = [
-            'id'              => $student['id'],
-            'student_id'      => $student['student_id'],
-            'first_name'      => $student['first_name'],
-            'middle_initial'  => $student['middle_initial'],
-            'last_name'       => $student['last_name'],
-            'gender'          => $student['gender'],
-            'email'           => $student['email'],
-            'parent_email'    => $student['parent_email'],
-            'parent_name'     => $student['parent_name'],
-            'phone'           => $student['phone'],
-            'program'         => $student['program'],
-            'year_level'      => $student['year_level'],
-            'day_records'     => $dayRecords,
-            'present_count'   => $presentCount,
-            'absent_count'    => $absentCount,
-            'late_count'      => $lateCount,
-            'total_sessions'  => $totalSessions,
-            'attendance_rate' => $attendanceRate,
+            'id'                => $student['id'],
+            'student_id'        => $student['student_id'],
+            'first_name'        => $student['first_name'],
+            'middle_initial'    => $student['middle_initial'],
+            'last_name'         => $student['last_name'],
+            'gender'            => $student['gender'],
+            'email'             => $student['email'],
+            'parent_email'      => $student['parent_email'],
+            'parent_name'       => $student['parent_name'],
+            'phone'             => $student['phone'],
+            'program'           => $student['program'],
+            'year_level'        => $student['year_level'],
+            'is_dropped'        => $isDropped,                    // ✅ BAGONG DAGDAG
+            'enrollment_status' => $student['enrollment_status'], // ✅ BAGONG DAGDAG
+            'day_records'       => $dayRecords,
+            'present_count'     => $presentCount,
+            'absent_count'      => $absentCount,
+            'late_count'        => $lateCount,
+            'total_sessions'    => $totalSessions,
+            'attendance_rate'   => $attendanceRate,
         ];
     }
 
@@ -201,7 +210,8 @@ try {
         'success'      => true,
         'generated_at' => date('Y-m-d H:i:s'),
         'summary'      => [
-            'total_enrolled'  => count($students),
+            'total_enrolled'  => count($students) - $droppedTotal, // ✅ hindi kasama ang dropped
+            'total_dropped'   => $droppedTotal,                    // ✅ BAGONG DAGDAG
             'total_sessions'  => count($sessionDates),
             'session_dates'   => $sessionDates,
             'cancelled_dates' => $cancelledRows,  // included so frontend can show them
